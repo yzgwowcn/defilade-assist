@@ -1,0 +1,14 @@
+/.vs/
+/bin/
+/dist/
+/obj/
+**/.godot/
+**/logs/
+*.exe
+*.dll
+*.pck
+*.log
+*.zip
+*.binary
+*.bin
+
