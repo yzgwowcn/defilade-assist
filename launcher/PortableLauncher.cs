@@ -21,19 +21,25 @@ internal sealed class Launcher : Form
     private static readonly Color ReadyColor = Color.FromArgb(156, 225, 183);
     private static readonly Color ErrorColor = Color.FromArgb(255, 177, 157);
 
-    private readonly PortableInstall installer = new PortableInstall(AppDomain.CurrentDomain.BaseDirectory, true);
+    private const string AuthorPage = "https://space.bilibili.com/351754479";
+    private readonly SupportUpdate updater;
+    private SupportUpdate.Active activeSupport;
+    private PortableInstall installer;
     private readonly Label gamePath = new Label();
     private readonly Button browseButton = new Button();
     private readonly Label statusTitle = new Label();
     private readonly Label statusDetail = new Label();
     private readonly Button startButton = new Button();
     private readonly Button logButton = new Button();
+    private readonly Button updateButton = new Button();
+    private readonly Label updateStatus = new Label();
     private readonly ComboBox edition = new ComboBox();
     private readonly Timer timer = new Timer();
     private LaunchState state;
     private DateTime launchTime;
     private bool launchingEnglish;
     private bool installing;
+    private bool updating;
     private bool watching;
     private LaunchLog launchLog;
     private string lastLogPath = LaunchLog.FindLatest(AppDomain.CurrentDomain.BaseDirectory);
@@ -58,32 +64,36 @@ internal sealed class Launcher : Form
 
     public Launcher()
     {
+        updater = new SupportUpdate(AppDomain.CurrentDomain.BaseDirectory);
+        activeSupport = updater.Current();
+        installer = new PortableInstall(activeSupport.Root, true);
         SuspendLayout();
-        Text = "Defilade Demo 启动器 · 联机与混战";
+        Text = "Defilade Assist";
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10F);
-        ClientSize = new Size(512, 383);
+        ClientSize = new Size(616, 452);
         BackColor = Background;
         ForeColor = Foreground;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterScreen;
         MaximizeBox = false;
 
-        AddLabel(this, "Defilade Demo · 联机与混战", 24, 20, 464, 35, 18F, Foreground);
-        AddLabel(this, "F8 修改器与局域网联机     F7 单人暂停或继续", 26, 59, 460, 26, 10F, Secondary);
+        AddLabel(this, "Defilade Assist", 28, 20, 560, 38, 22F, Foreground);
+        AddLabel(this, "简体中文 · 修改器 · 联机与混战", 30, 58, 554, 25, 10F, Secondary);
+        AddLabel(this, "Mod by 沙沙沙沙糖桔，Made with GPT", 30, 88, 554, 26, 11F, Accent);
 
-        AddLabel(this, "游戏目录", 24, 97, 95, 28, 10F, Foreground);
-        ConfigureLabel(gamePath, 124, 98, 290, 26, 9F, Secondary);
+        AddLabel(this, "游戏目录", 28, 126, 98, 30, 10F, Foreground);
+        ConfigureLabel(gamePath, 130, 127, 367, 28, 9F, Secondary);
         gamePath.AutoEllipsis = true;
         Controls.Add(gamePath);
-        ConfigureButton(browseButton, "浏览", 426, 91, 62, Surface, Foreground);
+        ConfigureButton(browseButton, "浏览", 507, 126, 81, Surface, Foreground);
         browseButton.Height = 30;
         browseButton.Click += BrowseGame;
         Controls.Add(browseButton);
 
-        AddLabel(this, "启动版本", 24, 148, 100, 28, 10F, Foreground);
-        edition.Bounds = new Rectangle(124, 146, 364, 30);
+        AddLabel(this, "启动版本", 28, 170, 98, 28, 10F, Foreground);
+        edition.Bounds = new Rectangle(130, 170, 458, 30);
         edition.DropDownStyle = ComboBoxStyle.DropDownList;
         edition.BackColor = Surface;
         edition.ForeColor = Foreground;
@@ -93,26 +103,41 @@ internal sealed class Launcher : Form
         edition.SelectedIndexChanged += delegate { state = LaunchState.Idle; RefreshStatus(); };
         Controls.Add(edition);
 
-        var card = new Panel { BackColor = Surface, Bounds = new Rectangle(24, 200, 464, 100) };
+        var card = new Panel { BackColor = Surface, Bounds = new Rectangle(28, 220, 560, 82) };
         Controls.Add(card);
-        ConfigureLabel(statusTitle, 15, 9, 434, 27, 11F, Accent);
-        ConfigureLabel(statusDetail, 15, 39, 434, 41, 9F, Secondary);
+        ConfigureLabel(statusTitle, 16, 8, 528, 25, 11F, Accent);
+        ConfigureLabel(statusDetail, 16, 35, 528, 40, 9F, Secondary);
         card.Controls.Add(statusTitle);
         card.Controls.Add(statusDetail);
 
-        ConfigureButton(startButton, "安装并启动简体中文版", 24, 325, 314, Accent, Background);
-        ConfigureButton(logButton, "查看日志", 350, 325, 138, Surface, Foreground);
+        ConfigureButton(startButton, "安装并启动简体中文版", 28, 316, 280, Accent, Background);
+        ConfigureButton(updateButton, "检查支持文件更新", 320, 316, 158, Surface, Foreground);
+        ConfigureButton(logButton, "查看日志", 490, 316, 98, Surface, Foreground);
         startButton.Click += LaunchGame;
         logButton.Click += OpenLog;
+        updateButton.Click += UpdateSupport;
         Controls.Add(startButton);
+        Controls.Add(updateButton);
         Controls.Add(logButton);
+        ConfigureLabel(updateStatus, 28, 361, 560, 26, 9F, Secondary);
+        updateStatus.Text = "当前支持文件 V" + activeSupport.Version;
+        Controls.Add(updateStatus);
+        AddLabel(this, "模组免费，源码公开。若付费下载，请联系购买平台或卖家退款并举报。",
+            28, 388, 560, 26, 9F, Foreground);
+        var homepage = new LinkLabel {
+            Bounds = new Rectangle(28, 417, 560, 23),
+            Text = "B 站主页 · 沙沙沙沙糖桔",
+            LinkColor = Accent, ActiveLinkColor = Foreground, VisitedLinkColor = Accent
+        };
+        homepage.LinkClicked += delegate { OpenAuthorPage(); };
+        Controls.Add(homepage);
         AcceptButton = startButton;
 
         timer.Interval = 700;
         timer.Tick += delegate { RefreshStatus(); };
         Shown += delegate { RefreshStatus(); timer.Start(); };
         FormClosing += delegate(object sender, FormClosingEventArgs args) {
-            if (installing && args.CloseReason == CloseReason.UserClosing)
+            if ((installing || updating) && args.CloseReason == CloseReason.UserClosing)
                 args.Cancel = true;
         };
         FormClosed += delegate {
@@ -122,6 +147,75 @@ internal sealed class Launcher : Form
             timer.Dispose();
         };
         ResumeLayout(false);
+    }
+
+    private async void UpdateSupport(object sender, EventArgs args)
+    {
+        if (updating || state == LaunchState.Switching || state == LaunchState.Starting)
+            return;
+        updating = true;
+        RefreshStatus();
+        var progress = new Progress<string>(message => updateStatus.Text = message);
+        IProgress<string> report = progress;
+        try
+        {
+            SupportUpdate.Active downloaded = await Task.Run(
+                () => updater.Download(activeSupport.Version, report.Report));
+            if (downloaded == null)
+            {
+                updateStatus.Text = "当前支持文件 V" + activeSupport.Version + " 已是可用的最新版本。";
+                return;
+            }
+
+            string game = installer.GameDirectory;
+            activeSupport = downloaded;
+            installer = new PortableInstall(activeSupport.Root, true);
+            if (PortableInstall.IsGameDirectory(game))
+                installer.GameDirectory = game;
+            string result = edition.SelectedIndex == 0
+                ? await Task.Run(() => ApplyDownloadedSupport()) : "启动简体中文版时可应用。";
+            updateStatus.Text = "支持文件已更新至 V" + activeSupport.Version + "。" + result;
+        }
+        catch (Exception)
+        {
+            updateStatus.Text = "GitHub 更新失败。请重试或前往下方 B 站主页查看更新。";
+        }
+        finally
+        {
+            updating = false;
+            RefreshStatus();
+        }
+    }
+
+    private string ApplyDownloadedSupport()
+    {
+        try
+        {
+            bool unknownSize;
+            if (installer.GameIsRunning() || installer.Validate(false, out unknownSize) != null || unknownSize)
+                return "下次启动时可应用。";
+            PortableInstall.LaunchPlan plan = installer.PrepareEdition(false);
+            if (plan.Unverified)
+                return "等待匹配当前游戏构建的支持文件。";
+            installer.ApplyEdition(plan, false);
+            return "已安装到游戏。";
+        }
+        catch (Exception)
+        {
+            return "已保存，启动时可重试安装。";
+        }
+    }
+
+    private void OpenAuthorPage()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(AuthorPage) { UseShellExecute = true });
+        }
+        catch (Win32Exception)
+        {
+            MessageBox.Show(this, AuthorPage, "沙沙沙沙糖桔 · B 站主页");
+        }
     }
 
     private void BrowseGame(object sender, EventArgs args)
@@ -169,7 +263,9 @@ internal sealed class Launcher : Form
             if (IsDisposed)
                 return;
             launchLog.Write("原版资源：" + plan.PackPath + "（" + plan.PackSize + " 字节）");
-            if (!plan.English)
+            if (plan.AlreadyInstalled)
+                launchLog.Write("已识别到当前补丁 · 构建 " + plan.Patch.Id);
+            else if (!plan.English)
                 launchLog.Write("SHA-256 " + plan.PackHash + " · 补丁构建 " + plan.Patch.Id
                     + (plan.Unverified ? " · 兼容试用" : " · 已验证"));
             if (plan.Unverified && MessageBox.Show(this,
@@ -196,7 +292,9 @@ internal sealed class Launcher : Form
                 return;
 
             launchTime = DateTime.UtcNow;
-            launchLog.Write("已应用所选版本，正在请求 Steam 启动游戏。");
+            launchLog.Write(plan.AlreadyInstalled
+                ? "沿用已安装的补丁，正在请求 Steam 启动游戏。"
+                : "已应用所选版本，正在请求 Steam 启动游戏。");
             using (Process starter = Process.Start(new ProcessStartInfo
             {
                 FileName = installer.SteamPath,
@@ -233,6 +331,14 @@ internal sealed class Launcher : Form
         gamePath.Text = installer.GameDirectory ?? "尚未找到游戏目录";
         startButton.Text = english ? "启动英文原版" : "安装并启动简体中文版";
         logButton.Enabled = File.Exists(lastLogPath);
+        updateButton.Enabled = !updating && state != LaunchState.Switching && state != LaunchState.Starting;
+        if (updating)
+        {
+            edition.Enabled = false;
+            browseButton.Enabled = false;
+            startButton.Enabled = false;
+            return;
+        }
         if (state == LaunchState.Switching)
         {
             edition.Enabled = false;
@@ -303,6 +409,9 @@ internal sealed class Launcher : Form
 
         bool unverifiedSize;
         string problem = installer.Validate(english, out unverifiedSize);
+        bool alreadyInstalled = !english && problem == null && !unverifiedSize && installer.HasCurrentPatch();
+        if (alreadyInstalled)
+            startButton.Text = "启动简体中文版";
         startButton.Enabled = problem == null;
         if (problem != null)
             SetStatus("暂时无法启动", problem, ErrorColor);
@@ -312,7 +421,10 @@ internal sealed class Launcher : Form
         {
             string detail = english ? "会自动切换到 Steam 英文原版。" :
                 "会自动启用简体中文、战斗 HUD 词条和单人修改器。";
-            SetStatus("可以启动", detail, ReadyColor);
+            if (alreadyInstalled)
+                SetStatus("已安装当前补丁", "可直接从 Steam 启动简体中文版。", ReadyColor);
+            else
+                SetStatus("可以启动", detail, ReadyColor);
         }
     }
 

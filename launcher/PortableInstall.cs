@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -29,6 +30,8 @@ internal sealed class PortableInstall
     private readonly string payload;
     private readonly List<Profile> profiles = new List<Profile>();
     private readonly string profileError;
+    private string examinedPatch;
+    private bool installedPatch;
 
     internal string GameDirectory { get; set; }
     internal string SteamPath { get; set; }
@@ -49,6 +52,7 @@ internal sealed class PortableInstall
         internal string PackHash;
         internal Profile Patch;
         internal bool Unverified;
+        internal bool AlreadyInstalled;
     }
 
     private sealed class Change
@@ -180,6 +184,19 @@ internal sealed class PortableInstall
         return null;
     }
 
+    internal string CheckCompletePayload()
+    {
+        if (profileError != null || profiles.Count == 0)
+            return profileError ?? "缺少支持文件清单。";
+        foreach (Profile profile in profiles)
+        {
+            string problem = CheckPayload(profile);
+            if (problem != null)
+                return problem;
+        }
+        return null;
+    }
+
     internal LaunchPlan PrepareEdition(bool english)
     {
         string problem = CheckInstallation(english);
@@ -198,6 +215,14 @@ internal sealed class PortableInstall
         };
         if (!english)
         {
+            Profile installed = InstalledProfile();
+            if (installed != null && CheckInstalledFiles(installed, true))
+            {
+                plan.Patch = installed;
+                plan.AlreadyInstalled = true;
+                EnsurePackUnchanged(plan);
+                return plan;
+            }
             plan.PackHash = Hash(current);
             plan.Patch = profiles.Find(profile => profile.Size == plan.PackSize &&
                 string.Equals(profile.Hash, plan.PackHash, StringComparison.OrdinalIgnoreCase));
@@ -226,7 +251,72 @@ internal sealed class PortableInstall
                 File.Move(relocated, stock);
             return;
         }
+        if (plan.AlreadyInstalled)
+        {
+            if (File.Exists(stock) || !CheckInstalledFiles(plan.Patch, true))
+                throw new IOException("已安装的补丁文件发生变化，请重新点击启动。");
+            return;
+        }
         InstallFiles(plan, stock, relocated);
+    }
+
+    internal bool HasCurrentPatch()
+    {
+        try
+        {
+            Profile profile = InstalledProfile();
+            return profile != null && CheckInstalledFiles(profile, false);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    private Profile InstalledProfile()
+    {
+        if (profileError != null || !IsGameDirectory(GameDirectory) ||
+            File.Exists(Path.Combine(GameDirectory, StockName)))
+            return null;
+        var original = new FileInfo(Path.Combine(GameDirectory, BackupPackName));
+        if (!original.Exists)
+            return null;
+        Profile profile = null;
+        foreach (Profile candidate in profiles)
+        {
+            if (candidate.Size != original.Length)
+                continue;
+            if (profile != null)
+                return null;
+            profile = candidate;
+        }
+        return profile;
+    }
+
+    private bool CheckInstalledFiles(Profile profile, bool recheck)
+    {
+        var fingerprints = new StringBuilder(GameDirectory).Append('|').Append(profile.Id);
+        foreach (string relative in PatchFiles)
+        {
+            var source = new FileInfo(PayloadFile(profile, relative));
+            var target = new FileInfo(Path.Combine(GameDirectory, relative));
+            if (!source.Exists || !target.Exists || source.Length != target.Length)
+                return false;
+            fingerprints.Append('|').Append(source.Length).Append(':').Append(source.LastWriteTimeUtc.Ticks)
+                .Append(':').Append(target.LastWriteTimeUtc.Ticks);
+        }
+        string signature = fingerprints.ToString();
+        if (!recheck && signature == examinedPatch)
+            return installedPatch;
+        bool matches = true;
+        foreach (string relative in PatchFiles)
+        {
+            if (Hash(PayloadFile(profile, relative)) == Hash(Path.Combine(GameDirectory, relative)))
+                continue;
+            matches = false;
+            break;
+        }
+        examinedPatch = signature;
+        installedPatch = matches;
+        return matches;
     }
 
     private void EnsurePackUnchanged(LaunchPlan plan)

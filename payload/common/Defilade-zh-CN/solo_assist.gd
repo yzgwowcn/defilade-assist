@@ -28,8 +28,6 @@ const ENTRY_SETTINGS := "user://defilade_assist_entry.cfg"
 const TEXT_MUTED := Color("#aab7c6")
 const TEXT_ACCENT := Color("#e7c68e")
 const MAX_SQUAD_SIZE := 8
-const MATCH_SPEEDS := [0.5, 1.0, 2.0]
-const NORMAL_SPEED_INDEX := 1
 const TROOPS := [
 	["步枪兵", 0], ["机枪手", 1], ["精确射手", 2], ["医护兵", 3],
 	["RPG 射手", 5], ["工兵", 10], ["狙击手", 16],
@@ -69,7 +67,8 @@ var _entry_grab_at := Vector2.INF
 var _entry_grab_offset := Vector2.ZERO
 var _entry_moved := false
 var _pause_button: Button
-var _speed_options: OptionButton
+var _speed_slider: HSlider
+var _speed_readout: Label
 var _reveal_fog_button: Button
 var _balance_line: Label
 var _status: Label
@@ -319,15 +318,15 @@ func _release_pause() -> void:
 		get_tree().paused = false
 
 
-func _set_match_speed(index: int) -> void:
+func _set_match_speed(speed: float) -> void:
 	_refresh()
-	if _speed_options.disabled:
+	if not _speed_slider.editable:
 		return
 	if not _speed_changed:
 		_speed_before_assist = Engine.time_scale
 		_speed_changed = true
-	_speed_options.select(index)
-	Engine.time_scale = MATCH_SPEEDS[index]
+	_speed_readout.text = str(speed) + "×"
+	Engine.time_scale = speed
 
 
 func _restore_match_speed() -> void:
@@ -539,7 +538,8 @@ func _refresh() -> void:
 	if match_id != _match_id:
 		_release_pause()
 		_restore_match_speed()
-		_speed_options.select(NORMAL_SPEED_INDEX)
+		_speed_slider.set_value_no_signal(1.0)
+		_speed_readout.text = "1×"
 		_match_id = match_id
 		_deploy_list_side = -2
 		_deploy_target_match = -1
@@ -562,10 +562,10 @@ func _refresh() -> void:
 	_pause_button.text = "继续战斗  F7" if _paused_by_assist else "暂停战斗  F7"
 	if tree_paused and not _paused_by_assist:
 		_pause_button.text = "游戏已暂停"
-	_speed_options.disabled = true
+	_speed_slider.editable = false
 	if match_game != null:
 		var cfg := match_game.get("cfg") as Object
-		_speed_options.disabled = cfg.get("tutorial") == true
+		_speed_slider.editable = cfg.get("tutorial") != true
 	_refresh_fog_control(match_game)
 	_default_infantry_assault(game)
 	if not _panel.visible and not _auto_supply.button_pressed:
@@ -1506,7 +1506,7 @@ func _build_panel() -> void:
 	var header := HBoxContainer.new()
 	rows.add_child(header)
 	var title := Label.new()
-	title.text = "Defilade 助手 · 混战"
+	title.text = "修改器 / 混战"
 	title.add_theme_font_size_override("font_size", 21)
 	title.add_theme_color_override("font_color", TEXT_ACCENT)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1520,6 +1520,11 @@ func _build_panel() -> void:
 	close.focus_mode = Control.FOCUS_NONE
 	close.pressed.connect(_toggle_panel)
 	header.add_child(close)
+	var credit := Label.new()
+	credit.text = "Mod by 沙沙沙沙糖桔，Made with GPT"
+	credit.add_theme_color_override("font_color", TEXT_MUTED)
+	credit.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rows.add_child(credit)
 
 	_tabs = TabContainer.new()
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1775,13 +1780,21 @@ func _build_battle_tab(rows: VBoxContainer) -> void:
 	_pause_button.pressed.connect(_toggle_pause)
 	rows.add_child(_pause_button)
 
-	_speed_options = OptionButton.new()
-	for label: String in ["0.5×", "1×", "2×"]:
-		_speed_options.add_item(label)
-	_speed_options.select(NORMAL_SPEED_INDEX)
-	_speed_options.disabled = true
-	_speed_options.item_selected.connect(_set_match_speed)
-	_add_form_row(rows, "对局速度", _speed_options)
+	var speed_row := HBoxContainer.new()
+	_speed_slider = HSlider.new()
+	_speed_slider.min_value = 0.5
+	_speed_slider.max_value = 5.0
+	_speed_slider.step = 0.25
+	_speed_slider.value = 1.0
+	_speed_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_speed_slider.editable = false
+	_speed_slider.value_changed.connect(_set_match_speed)
+	speed_row.add_child(_speed_slider)
+	_speed_readout = Label.new()
+	_speed_readout.text = "1×"
+	_speed_readout.custom_minimum_size.x = 48
+	speed_row.add_child(_speed_readout)
+	_add_form_row(rows, "对局速度", speed_row)
 
 	_reveal_fog_button = Button.new()
 	_reveal_fog_button.text = "揭开战争迷雾"

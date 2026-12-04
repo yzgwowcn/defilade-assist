@@ -5,13 +5,19 @@ const STOCK_BUILDS := {
 	"282cbce075dcd44110d0bf9560ae02bf": ["0766865b576765302471d0c184793125", "bb408ff72668de756a41f70f41b97ffa"],
 	"7c0aecdb6902fc5a421d9f2bccae24f7": ["0766865b576765302471d0c184793125", "bb408ff72668de756a41f70f41b97ffa"],
 	"84ad08ccbe5a6dde3f1569594bea070b": ["5436850940bb9e159155ad9686b73928", "5a80ac856874b2a0cf7d56f064e18234"],
+	"f0e2e31bcb582623a7bbddf780fa6dcf": ["5436850940bb9e159155ad9686b73928", "5a80ac856874b2a0cf7d56f064e18234"],
 }
-const MAX_GUESTS := 3
+const STANDARD_GUESTS := 3
+const EXPANDED_GUESTS := 7
+const FFA_LAYOUT := 1
+const EXPANDED_LAYOUT := 2
 const PORT := 24650
 const DNS_TIMEOUT_MS := 10000
 const PLAYER_ID_LIMIT := 24
 const PLAYER_ID_SETTINGS := "user://defilade_assist_lan.cfg"
-const LAN_MAPS := [0, 3, 4, 5]
+const ORIGINAL_LAN_MAPS := [0, 3, 4, 5]
+const STANDARD_ORDER := [0, 1, 2, 3]
+const EXPANDED_ORDER := [0, 1, 4, 6, 2, 3, 5, 7]
 const ARMIES := ["蓝方（西方）", "红方（东方）"]
 const SIDE_NAMES := ["第一队", "第二队", "第三队", "第四队"]
 
@@ -22,6 +28,7 @@ var _room := Room.NONE
 var _started := false
 var _building := false
 var _compatible := true
+var _expanded_room := false
 var _join_deadline := 0
 var _dns_id := IP.RESOLVER_INVALID_ID
 var _dns_host := ""
@@ -36,6 +43,12 @@ var _battle: Node
 var _status: Label
 var _summary: Label
 var _map: OptionButton
+var _maps: Array
+var _tickets: SpinBox
+var _unit_cap: SpinBox
+var _speed_row: HBoxContainer
+var _speed_slider: HSlider
+var _speed_readout: Label
 var _layout: OptionButton
 var _player_id: LineEdit
 var _player_id_pattern := RegEx.create_from_string("^[A-Za-z0-9]{1,24}$")
@@ -47,18 +60,21 @@ var _join: Button
 var _leave: Button
 var _start: Button
 var _host_controls: VBoxContainer
+var _seat_rows: Array[HBoxContainer] = []
 var _seat_title: Array[Label] = []
+var _seat_player: Array[Label] = []
 var _seat_role: Array[OptionButton] = []
 var _seat_army: Array[OptionButton] = []
 
 
 func setup(assist: Node, rows: VBoxContainer, maps: Array) -> void:
 	_assist = assist
+	_maps = maps
 	var build: Array = STOCK_BUILDS.get(FileAccess.get_md5("res://scripts/core/game.gdc"), [])
 	_compatible = (not build.is_empty() and FileAccess.get_md5("res://scripts/core/net.gdc") == NET_HASH
 			and FileAccess.get_md5("res://scripts/core/net_game.gdc") == build[0]
 			and FileAccess.get_md5("res://scripts/core/match_config.gdc") == build[1])
-	rows.add_child(_label("最多四个席位，可安排真人与电脑。支持局域网和公网 UDP 映射。"))
+	rows.add_child(_label("支持局域网和公网 UDP 映射。可安排真人与电脑席位。"))
 	_player_id = LineEdit.new()
 	_player_id.placeholder_text = "留空时使用游戏默认名称"
 	_player_id.tooltip_text = "1–24 位英文字母或数字。建房或加入前可修改。"
@@ -95,6 +111,7 @@ func setup(assist: Node, rows: VBoxContainer, maps: Array) -> void:
 	if _cheats != null:
 		_cheats.call("setup", self, _assist, rows)
 	_battle = _load_helper("lan_battle.gd", "LanBattle")
+	_build_speed_row(rows)
 
 	_host_controls = VBoxContainer.new()
 	_host_controls.add_theme_constant_override("separation", 8)
@@ -102,23 +119,46 @@ func setup(assist: Node, rows: VBoxContainer, maps: Array) -> void:
 	_layout = OptionButton.new()
 	_layout.add_item("组队 · 两队各最多两席")
 	_layout.add_item("混战 · 三到四队独立交战")
+	_layout.add_item("扩展组队 · 两队各最多四席")
 	_assist.call("_add_form_row", _host_controls, "对局", _layout)
 	_layout.item_selected.connect(_refresh_layout)
 	_map = OptionButton.new()
-	for data: Dictionary in maps:
-		var id := int(data["id"])
-		if LAN_MAPS.has(id):
-			_map.add_item(str(data["name"]), id)
 	_assist.call("_add_form_row", _host_controls, "地图", _map)
 	_map.item_selected.connect(func(_index: int) -> void: refresh())
+	_tickets = SpinBox.new()
+	_tickets.min_value = 50
+	_tickets.max_value = 3000
+	_tickets.step = 1
+	_tickets.value = 150
+	_tickets.suffix = "票"
+	_tickets.tooltip_text = "每队起始票数。默认 150。"
+	_assist.call("_add_form_row", _host_controls, "每队票数", _tickets)
+	_unit_cap = SpinBox.new()
+	_unit_cap.min_value = 120
+	_unit_cap.max_value = 1200
+	_unit_cap.step = 1
+	_unit_cap.value = clampi(MenCap.limit(), 120, 1200)
+	_unit_cap.suffix = "人"
+	_unit_cap.tooltip_text = "可输入 120–1200。按每队场上及排队中的步兵合计。"
+	_assist.call("_add_form_row", _host_controls, "步兵上限", _unit_cap)
 
-	for index in range(4):
+	for index in range(8):
 		var seat := HBoxContainer.new()
 		_host_controls.add_child(seat)
+		_seat_rows.append(seat)
+		var identity := VBoxContainer.new()
+		identity.custom_minimum_size.x = 112
+		identity.add_theme_constant_override("separation", 2)
+		seat.add_child(identity)
 		var title := _label("")
-		title.custom_minimum_size.x = 105
-		seat.add_child(title)
+		identity.add_child(title)
 		_seat_title.append(title)
+		var name_label := Label.new()
+		name_label.clip_text = true
+		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		name_label.add_theme_font_size_override("font_size", 13)
+		identity.add_child(name_label)
+		_seat_player.append(name_label)
 		var role := OptionButton.new()
 		role.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		if index == 0:
@@ -128,18 +168,21 @@ func setup(assist: Node, rows: VBoxContainer, maps: Array) -> void:
 			role.add_item("玩家", Seat.PLAYER)
 			role.add_item("电脑", Seat.COMPUTER)
 			role.add_item("关闭", Seat.CLOSED)
-			role.select(0 if index == 2 else 1)
+			role.select(2 if index >= 6 else (0 if index == 2 else 1))
 			role.item_selected.connect(func(_item: int) -> void: refresh())
 		seat.add_child(role)
 		_seat_role.append(role)
 		var army := OptionButton.new()
 		for team in range(ARMIES.size()):
 			army.add_item(ARMIES[team], team)
-		army.select(0 if index < 2 else 1)
+		army.select(_group_team(index))
 		seat.add_child(army)
 		_seat_army.append(army)
+	var first_row := _seat_rows[0].get_index()
+	for position in EXPANDED_ORDER.size():
+		_host_controls.move_child(_seat_rows[EXPANDED_ORDER[position]], first_row + position)
 
-	_host_controls.add_child(_label("玩家按加入顺序分配到标为「玩家」的席位，房主设置阵营。"))
+	_host_controls.add_child(_label("玩家按加入顺序填入从上到下的玩家席，席位下方显示对应 ID。"))
 	_start = _button(_host_controls, "开始局域网对局", start_round)
 	_refresh_layout(0)
 	if not _compatible:
@@ -191,14 +234,24 @@ func refresh() -> void:
 	_port.editable = idle
 	_address.editable = idle
 	_player_id.editable = idle
+	_layout.disabled = _room == Room.HOST and _expanded_room
+	_layout.set_item_disabled(EXPANDED_LAYOUT, _room == Room.HOST and not _expanded_room)
 	_leave.visible = not idle and not _started
 	_leave.text = "取消连接" if resolving else "离开房间"
 	_host_controls.visible = _room != Room.GUEST and not _started
 	if _cheats != null:
 		_cheats.call("refresh", _compatible and _room != Room.GUEST and (_room == Room.HOST or game != null))
 	if _battle != null:
-		_battle.call("refresh", _live_game())
+		var live := _live_game()
+		_battle.call("refresh", live)
+		_speed_row.visible = live != null and not live.match_over
+		_speed_slider.editable = bool(_battle.call("can_set_speed"))
+		var speed := float(_battle.call("match_speed"))
+		_speed_slider.set_value_no_signal(speed)
+		_speed_readout.text = str(speed) + "×"
 
+	if _host_controls.visible:
+		_refresh_seat_players(_ready_peers())
 	if _room == Room.HOST and not _started:
 		var peers := _ready_peers()
 		var names := PackedStringArray()
@@ -208,8 +261,8 @@ func refresh() -> void:
 		var detail := "席位已就绪。" if problem.is_empty() else "等待席位就绪。"
 		if not names.is_empty():
 			detail = "玩家：" + "、".join(names)
-		_summary.text = "已进入房间 %d / 4 人。%s" % [
-			1 + peers.size(), detail,
+		_summary.text = "已进入房间 %d / %d 人。%s" % [
+			1 + peers.size(), 1 + _guest_capacity(), detail,
 		]
 		_start.disabled = not _compatible or _building or not problem.is_empty()
 		_start.tooltip_text = problem
@@ -240,8 +293,10 @@ func open_room(port: int) -> void:
 	_session = Net.session
 	_check_schema(game)
 	_apply_player_id()
-	var error := _session.host(port, false, false)
+	_expanded_room = _layout.selected == EXPANDED_LAYOUT
+	var error := _open_expanded_room(port) if _expanded_room else _session.host(port, false, false)
 	if error != OK:
+		_expanded_room = false
 		_restore_player_id()
 		_status.text = "无法建立房间。UDP %d：%s" % [port, error_string(error)]
 		return
@@ -254,6 +309,21 @@ func open_room(port: int) -> void:
 	else:
 		_status.text = "房间已建立。房主 IPv4  %s   ·   UDP %d" % [address, port]
 	refresh()
+
+
+func _open_expanded_room(port: int) -> Error:
+	var peer := ENetMultiplayerPeer.new()
+	var result := peer.create_server(port, EXPANDED_GUESTS)
+	if result != OK:
+		return result
+	ReplayRec.solo_close("the game went online")
+	_session.set("_port", port)
+	_session.call("_attach", peer)
+	Net.role = Net.Role.HOST
+	_session.my_id = 1
+	_session.stage = Net.Stage.LIVE
+	_session.call("_start_beacon")
+	return OK
 
 
 func join_room(raw_address: String, port: int) -> void:
@@ -361,6 +431,8 @@ func start_round() -> void:
 		_status.text = problem
 		return
 	var cfg := _configure_round(game, peers)
+	if _battle != null:
+		_battle.call("configure_unit_cap", int(_unit_cap.value))
 	_started = true
 	_building = true
 	_refuse_new_players(true)
@@ -381,11 +453,11 @@ func _configure_round(game: Game, peers: Array[int]) -> MatchConfig:
 	cfg.fps_cap = game.cfg.fps_cap
 	cfg.rts_fog = true
 	cfg.rts_rules = MatchConfig.RtsRules.CONQUEST
-	cfg.rts_tickets = 150
+	cfg.rts_tickets = int(_tickets.value)
 	var map_id := _map.get_selected_id()
 	MapPick.configure(cfg, map_id, 1)
 
-	var ffa := _layout.selected == 1
+	var ffa := _layout.selected == FFA_LAYOUT
 	var team_armies: Array = []
 	var forces: Array = []
 	var humans: Array = []
@@ -400,11 +472,11 @@ func _configure_round(game: Game, peers: Array[int]) -> MatchConfig:
 	var next_team := 0
 	var next_guest := 0
 	var seat_place := {}
-	for slot in range(_seat_role.size()):
+	for slot: int in _seat_order():
 		var role := _seat_role[slot].get_selected_id()
 		if role == Seat.CLOSED:
 			continue
-		var team := next_team if ffa else slot >> 1
+		var team := next_team if ffa else _group_team(slot)
 		if ffa:
 			team_armies.append(_seat_army[slot].get_selected_id())
 			next_team += 1
@@ -431,6 +503,10 @@ func _configure_round(game: Game, peers: Array[int]) -> MatchConfig:
 	humans.resize(sides)
 	ai.resize(sides)
 	cfg.set_seats(sides, 1 if ffa else 2)
+	if _layout.selected == EXPANDED_LAYOUT:
+		# The stock lobby clamps set_seats() to three per side. Our explicit
+		# ENet roster carries four real forces per side in the match offer.
+		cfg.side_seats = 4
 	cfg.factions = team_armies
 	# The stock commander needs versus disabled when both teams contain human and AI seats.
 	cfg.versus = ai.count(0) == sides
@@ -447,17 +523,17 @@ func _start_problem(peers: Array[int]) -> String:
 	var slots := 0
 	var second_team := 0
 	var guest_slots := 0
-	for i in range(_seat_role.size()):
+	for i: int in _seat_order():
 		var role := _seat_role[i].get_selected_id()
 		if role != Seat.CLOSED:
 			slots += 1
-			if i >= 2:
+			if _group_team(i) == 1:
 				second_team += 1
 		if role == Seat.PLAYER:
 			guest_slots += 1
-	if _layout.selected == 1 and slots < 3:
+	if _layout.selected == FFA_LAYOUT and slots < 3:
 		return "混战需要至少三支队伍。"
-	if _layout.selected == 0 and second_team == 0:
+	if _layout.selected != FFA_LAYOUT and second_team == 0:
 		return "组队对局两队都需要至少一个席位。"
 	if peers.size() != guest_slots or _session.clients.size() != peers.size():
 		return "已进入的访客需与「玩家」席位数一致。没有访客时，可将其余席位设为电脑或关闭。"
@@ -471,6 +547,23 @@ func _ready_peers() -> Array[int]:
 			if _session.clients[id].stage == Net.Stage.WAITING:
 				peers.append(id)
 	return peers
+
+
+func _refresh_seat_players(peers: Array[int]) -> void:
+	var next_guest := 0
+	for slot: int in _seat_order():
+		var name := ""
+		match _seat_role[slot].get_selected_id():
+			Seat.HOST:
+				name = _session.my_name if _room == Room.HOST else _player_id.text
+				if name.is_empty():
+					name = "房主"
+			Seat.PLAYER:
+				name = str(_session.clients[peers[next_guest]].name) if next_guest < peers.size() else "等待加入"
+				next_guest += 1
+		_seat_player[slot].visible = not name.is_empty()
+		_seat_player[slot].text = name
+		_seat_player[slot].tooltip_text = name
 
 
 func _attach(room: Room) -> void:
@@ -489,6 +582,7 @@ func _closed(reason: String) -> void:
 		_session.peers_changed.disconnect(_peers_changed)
 		_restore_player_id()
 	_room = Room.NONE
+	_expanded_room = false
 	_started = false
 	_join_deadline = 0
 	if _cheats != null:
@@ -530,9 +624,10 @@ func _peers_changed() -> void:
 func _update_capacity() -> void:
 	if _room == Room.HOST and not _started:
 		var peers := _ready_peers()
-		for index in range(MAX_GUESTS, peers.size()):
-			_session.call("_reject", peers[index], "局域网房间已满（最多四人）。")
-		_refuse_new_players(_session.clients.size() >= MAX_GUESTS)
+		var cap := _guest_capacity()
+		for index in range(cap, peers.size()):
+			_session.call("_reject", peers[index], "局域网房间已满。")
+		_refuse_new_players(_session.clients.size() >= cap)
 	refresh()
 
 
@@ -595,10 +690,62 @@ func _host_ipv4(interfaces: Array) -> String:
 
 
 func _refresh_layout(index: int) -> void:
+	var selection := _map.get_selected_id()
+	_map.clear()
+	for data: Dictionary in _maps:
+		var map_id := int(data["id"])
+		if not ORIGINAL_LAN_MAPS.has(map_id):
+			if not MapPick.offered(map_id) or not MapPick.plays(MatchConfig.Mode.RTS, map_id):
+				continue
+		_map.add_item(str(data["name"]), map_id)
+		if map_id == selection:
+			_map.select(_map.item_count - 1)
+	if selection < 0:
+		for i in _map.item_count:
+			if _map.get_item_id(i) == 0:
+				_map.select(i)
+				break
 	for slot in range(_seat_title.size()):
-		_seat_title[slot].text = SIDE_NAMES[slot] if index == 1 else SIDE_NAMES[slot >> 1] + " · " + str(slot % 2 + 1)
-		_seat_army[slot].visible = index == 1 or slot % 2 == 0
+		_seat_rows[slot].visible = _seat_order().has(slot)
+		if not _seat_rows[slot].visible:
+			continue
+		var place := (slot >> 1) + 1 if slot >= 4 else slot % 2 + 1
+		_seat_title[slot].text = SIDE_NAMES[slot] if index == FFA_LAYOUT else SIDE_NAMES[_group_team(slot)] + " · " + str(place)
+		_seat_army[slot].visible = index == FFA_LAYOUT or slot == 0 or slot == 2
 	refresh()
+
+
+func _seat_order() -> Array:
+	return EXPANDED_ORDER if _layout.selected == EXPANDED_LAYOUT else STANDARD_ORDER
+
+
+func _guest_capacity() -> int:
+	return EXPANDED_GUESTS if _expanded_room else STANDARD_GUESTS
+
+
+func _group_team(slot: int) -> int:
+	return slot % 2 if slot >= 4 else slot >> 1
+
+
+func _build_speed_row(rows: VBoxContainer) -> void:
+	var controls := HBoxContainer.new()
+	_speed_slider = HSlider.new()
+	_speed_slider.min_value = 0.5
+	_speed_slider.max_value = 5.0
+	_speed_slider.step = 0.25
+	_speed_slider.value = 1.0
+	_speed_slider.editable = false
+	_speed_slider.tooltip_text = "由房主调整，所有玩家使用相同速度。"
+	_speed_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_speed_slider.value_changed.connect(func(speed: float) -> void:
+		if _battle != null:
+			_battle.call("set_speed", speed))
+	controls.add_child(_speed_slider)
+	_speed_readout = _label("1×")
+	_speed_readout.custom_minimum_size.x = 48
+	controls.add_child(_speed_readout)
+	_speed_row = _assist.call("_add_form_row", rows, "联机速度", controls)
+	_speed_row.hide()
 
 
 func _label(value: String) -> Label:
