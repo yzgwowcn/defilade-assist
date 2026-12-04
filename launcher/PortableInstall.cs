@@ -20,7 +20,7 @@ internal sealed class PortableInstall
         "addons/sentry/sentry.gdextension", "addons/godotsteam/godotsteam.gdextension",
         "Defilade-zh-CN/bootstrap.gd", "Defilade-zh-CN/localize.gd",
         "Defilade-zh-CN/zh_util.gd", "Defilade-zh-CN/zh.json", "Defilade-zh-CN/zh_extra.json",
-        "Defilade-zh-CN/zh_combat.json", "Defilade-zh-CN/solo_assist.gd",
+        "Defilade-zh-CN/zh_combat.json", "Defilade-zh-CN/zh_updates.json", "Defilade-zh-CN/solo_assist.gd",
         "Defilade-zh-CN/lan_assist.gd", "Defilade-zh-CN/lan_cheats.gd", "Defilade-zh-CN/lan_battle.gd",
         "Defilade-zh-CN/resources.zip", "Defilade-zh-CN/hud_zh.zip",
         "Defilade-zh-CN/skirmish_catalog.json"

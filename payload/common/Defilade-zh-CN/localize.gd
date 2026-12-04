@@ -27,6 +27,7 @@ func _enter_tree() -> void:
 		return
 	var extra: Dictionary = _load_dict(dir.path_join("zh_extra.json"))
 	var combat: Dictionary = _load_dict(dir.path_join("zh_combat.json"))
+	var updates: Dictionary = _load_dict(dir.path_join("zh_updates.json"))
 
 	_space_re.compile(" {2,}")
 	_pct_re.compile("%[A-Za-z]+")
@@ -42,6 +43,8 @@ func _enter_tree() -> void:
 		exact[source] = extra[source]
 	for source in combat:
 		exact[source] = combat[source]
+	for source in updates:
+		exact[source] = updates[source]
 	for source in exact:
 		catalog.add_message(source, exact[source])
 

@@ -1,8 +1,10 @@
 extends Node
 
 const MAP_DOOR_PATH := "res://scripts/world/map_door.gdc"
-const VERIFIED_MAP_DOOR := "3c6ebbaccd3504e9a3c3473573b48a16"
-const VERIFIED_MAP_GEN := "20d6ec38add9e730b03f04551f62b90f"
+const MAP_BUILDS := {
+    "3c6ebbaccd3504e9a3c3473573b48a16": ["20d6ec38add9e730b03f04551f62b90f", 96],
+    "9358aa81cdb1903e82d2a0718bc0599a": ["b1060701804749037483fc9223612800", 99],
+}
 
 var startup_audio: Array[Resource] = []
 
@@ -34,13 +36,13 @@ func _init() -> void:
 
 
 func _mount_map_assist() -> void:
-    if FileAccess.get_md5(MAP_DOOR_PATH) != VERIFIED_MAP_DOOR:
+    var door_hash := FileAccess.get_md5(MAP_DOOR_PATH)
+    var build: Array = MAP_BUILDS.get(door_hash, [])
+    if build.is_empty() or FileAccess.get_md5("res://scripts/world/map_gen.gdc") != build[0]:
         return
-    if FileAccess.get_md5("res://scripts/world/map_gen.gdc") != VERIFIED_MAP_GEN:
-        return
-    var path := "user://defilade-map-assist-v3-%s.zip" % VERIFIED_MAP_DOOR
+    var path := "user://defilade-map-assist-v3-%s.zip" % door_hash
     if not FileAccess.file_exists(path):
-        var patch := _patch_map_door()
+        var patch := _patch_map_door(build[1])
         if patch.is_empty():
             return
         var temporary := "%s.%d.tmp" % [path, OS.get_process_id()]
@@ -59,7 +61,7 @@ func _mount_map_assist() -> void:
         Engine.set_meta(&"defilade_assist_map_route", true)
 
 
-func _patch_map_door() -> PackedByteArray:
+func _patch_map_door(expression_line: int) -> PackedByteArray:
     # This build-pinned token buffer adds an optional local preview selector
     # before the map door's original active-settings expression.
     var file := FileAccess.get_file_as_bytes(MAP_DOOR_PATH)
@@ -91,7 +93,7 @@ func _patch_map_door() -> PackedByteArray:
     for index in token_count:
         var wide := (source[offset] & 128) != 0
         var token := source.decode_u32(offset) if wide else source[offset]
-        if token == ((row_id << 8) | 130) and source.decode_u32(offset + 4) == 96:
+        if token == ((row_id << 8) | 130) and source.decode_u32(offset + 4) == expression_line:
             insertion = index
             break
         offset += 8 if wide else 5
@@ -120,7 +122,7 @@ func _patch_map_door() -> PackedByteArray:
                     names = _append_u32(names, word.unicode_at(character) ^ 0xb6b6b6b6)
             token = (index << 8) | 2
         tokens = _append_u32(tokens, token | 128)
-        tokens = _append_u32(tokens, 96)
+        tokens = _append_u32(tokens, expression_line)
     for position in range(0, positions.size(), 8):
         var index := positions.decode_u32(position)
         if index >= insertion:

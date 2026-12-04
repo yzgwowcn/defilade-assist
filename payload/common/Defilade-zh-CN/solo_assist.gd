@@ -23,6 +23,8 @@ const INFANTRY_HEALTH := 100.0
 const PANEL_MIN := Vector2(344.0, 272.0)
 const PANEL_START := Vector2(476.0, 560.0)
 const PANEL_MARGIN := 12.0
+const ENTRY_DRAG_THRESHOLD := 6.0
+const ENTRY_SETTINGS := "user://defilade_assist_entry.cfg"
 const TEXT_MUTED := Color("#aab7c6")
 const TEXT_ACCENT := Color("#e7c68e")
 const MAX_SQUAD_SIZE := 8
@@ -62,6 +64,10 @@ enum GeometryDrag { NONE, MOVE, RESIZE }
 var _panel: PanelContainer
 var _open_button: Button
 var _home_entry := false
+var _entry_settings := ConfigFile.new()
+var _entry_grab_at := Vector2.INF
+var _entry_grab_offset := Vector2.ZERO
+var _entry_moved := false
 var _pause_button: Button
 var _speed_options: OptionButton
 var _reveal_fog_button: Button
@@ -180,10 +186,12 @@ func _ready() -> void:
 		var catalog: Variant = JSON.parse_string(FileAccess.get_file_as_string(catalog_file))
 		if catalog is Array:
 			_skirmish_maps = catalog
+	_entry_settings.load(ENTRY_SETTINGS)
 	_build_panel()
 	_panel.hide()
 	_open_button.hide()
 	get_viewport().size_changed.connect(_fit_panel_to_viewport)
+	get_viewport().size_changed.connect(_fit_entry_to_viewport)
 	print("[Defilade Assist] Ready. F8 opens the panel; F7 toggles battle pause.")
 
 
@@ -195,6 +203,8 @@ func _exit_tree() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _entry_grab_at.is_finite() and _handle_entry_drag(event):
+		return
 	if _drag != GeometryDrag.NONE:
 		if event is InputEventMouseMotion:
 			_update_geometry_drag(get_viewport().get_mouse_position())
@@ -251,6 +261,7 @@ func _process(_delta: float) -> void:
 
 
 func _toggle_panel() -> void:
+	_entry_grab_at = Vector2.INF
 	_drag = GeometryDrag.NONE
 	_panel.visible = not _panel.visible
 	if _panel.visible:
@@ -260,6 +271,7 @@ func _toggle_panel() -> void:
 
 func _hide_for_lan_match() -> void:
 	_panel.hide()
+	_entry_grab_at = Vector2.INF
 	_drag = GeometryDrag.NONE
 
 
@@ -1469,9 +1481,11 @@ func _build_panel() -> void:
 	_open_button = Button.new()
 	_open_button.text = "修改器  F8"
 	_open_button.focus_mode = Control.FOCUS_NONE
+	_open_button.tooltip_text = "点击打开修改器，按住左键可拖动按钮"
 	add_child(_open_button)
 	_position_entry(false, true)
-	_open_button.pressed.connect(_toggle_panel)
+	_open_button.gui_input.connect(_begin_entry_drag)
+	_open_button.pressed.connect(_on_entry_pressed)
 
 	_panel = PanelContainer.new()
 	_panel.add_theme_stylebox_override("panel", surface)
@@ -1561,6 +1575,7 @@ func _position_entry(at_home: bool, initialize: bool = false) -> void:
 	if not initialize and _home_entry == at_home:
 		return
 	_home_entry = at_home
+	_entry_grab_at = Vector2.INF
 	if at_home:
 		_open_button.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 		_open_button.offset_left = -160
@@ -1575,6 +1590,7 @@ func _position_entry(at_home: bool, initialize: bool = false) -> void:
 			style.bg_color = Color("#efd09a") if state == "hover" else Color("#d7ad6c")
 			style.set_corner_radius_all(7)
 			_open_button.add_theme_stylebox_override(state, style)
+		_fit_entry_to_viewport()
 		return
 	_open_button.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	_open_button.offset_left = -215
@@ -1586,6 +1602,59 @@ func _position_entry(at_home: bool, initialize: bool = false) -> void:
 	_open_button.remove_theme_color_override("font_hover_color")
 	for state in ["normal", "hover", "pressed"]:
 		_open_button.remove_theme_stylebox_override(state)
+	_fit_entry_to_viewport()
+
+
+func _begin_entry_drag(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		_entry_grab_at = _open_button.get_global_transform() * event.position
+		_entry_grab_offset = _entry_grab_at - _open_button.position
+		_entry_moved = false
+
+
+func _handle_entry_drag(event: InputEvent) -> bool:
+	if not _open_button.visible:
+		_entry_grab_at = Vector2.INF
+		return false
+	if event is InputEventMouseMotion:
+		if not _entry_moved and event.position.distance_to(_entry_grab_at) < ENTRY_DRAG_THRESHOLD:
+			return false
+		_entry_moved = true
+		_place_entry(event.position - _entry_grab_offset)
+		get_viewport().set_input_as_handled()
+		return true
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+		_entry_grab_at = Vector2.INF
+		if _entry_moved:
+			_entry_settings.set_value("entry", _entry_context(), _open_button.position / _entry_bounds().max(Vector2.ONE))
+			_entry_settings.save(ENTRY_SETTINGS)
+	return false
+
+
+func _on_entry_pressed() -> void:
+	if not _entry_moved:
+		_toggle_panel()
+
+
+func _entry_context() -> String:
+	return "home" if _home_entry else "battle"
+
+
+func _entry_bounds() -> Vector2:
+	return (get_viewport().get_visible_rect().size - _open_button.size).max(Vector2.ZERO)
+
+
+func _fit_entry_to_viewport() -> void:
+	var saved = _entry_settings.get_value("entry", _entry_context(), Vector2.INF)
+	if saved is Vector2 and saved.is_finite():
+		_place_entry(saved * _entry_bounds())
+
+
+func _place_entry(at: Vector2) -> void:
+	var button_size := _open_button.size
+	_open_button.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_open_button.size = button_size
+	_open_button.position = at.clamp(Vector2.ZERO, _entry_bounds())
 
 
 func _build_lan_tab() -> void:

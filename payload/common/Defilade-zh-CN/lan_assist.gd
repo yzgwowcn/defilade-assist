@@ -1,17 +1,16 @@
 extends Node
 
-const STOCK_HASHES := {
-	"res://scripts/core/net.gdc": "b78bd6e86d30a7fdc5ed6e96e71af165",
-	"res://scripts/core/net_game.gdc": "0766865b576765302471d0c184793125",
-	"res://scripts/core/match_config.gdc": "bb408ff72668de756a41f70f41b97ffa",
+const NET_HASH := "b78bd6e86d30a7fdc5ed6e96e71af165"
+const STOCK_BUILDS := {
+	"282cbce075dcd44110d0bf9560ae02bf": ["0766865b576765302471d0c184793125", "bb408ff72668de756a41f70f41b97ffa"],
+	"7c0aecdb6902fc5a421d9f2bccae24f7": ["0766865b576765302471d0c184793125", "bb408ff72668de756a41f70f41b97ffa"],
+	"84ad08ccbe5a6dde3f1569594bea070b": ["5436850940bb9e159155ad9686b73928", "5a80ac856874b2a0cf7d56f064e18234"],
 }
-const GAME_HASHES := [
-	"282cbce075dcd44110d0bf9560ae02bf", # v0.1.209
-	"7c0aecdb6902fc5a421d9f2bccae24f7", # v0.1.210
-]
 const MAX_GUESTS := 3
 const PORT := 24650
 const DNS_TIMEOUT_MS := 10000
+const PLAYER_ID_LIMIT := 24
+const PLAYER_ID_SETTINGS := "user://defilade_assist_lan.cfg"
 const LAN_MAPS := [0, 3, 4, 5]
 const ARMIES := ["蓝方（西方）", "红方（东方）"]
 const SIDE_NAMES := ["第一队", "第二队", "第三队", "第四队"]
@@ -38,6 +37,9 @@ var _status: Label
 var _summary: Label
 var _map: OptionButton
 var _layout: OptionButton
+var _player_id: LineEdit
+var _player_id_pattern := RegEx.create_from_string("^[A-Za-z0-9]{1,24}$")
+var _previous_name := ""
 var _address: LineEdit
 var _port: SpinBox
 var _host: Button
@@ -52,12 +54,21 @@ var _seat_army: Array[OptionButton] = []
 
 func setup(assist: Node, rows: VBoxContainer, maps: Array) -> void:
 	_assist = assist
-	for path: String in STOCK_HASHES:
-		if FileAccess.get_md5(path) != STOCK_HASHES[path]:
-			_compatible = false
-			break
-	_compatible = _compatible and FileAccess.get_md5("res://scripts/core/game.gdc") in GAME_HASHES
+	var build: Array = STOCK_BUILDS.get(FileAccess.get_md5("res://scripts/core/game.gdc"), [])
+	_compatible = (not build.is_empty() and FileAccess.get_md5("res://scripts/core/net.gdc") == NET_HASH
+			and FileAccess.get_md5("res://scripts/core/net_game.gdc") == build[0]
+			and FileAccess.get_md5("res://scripts/core/match_config.gdc") == build[1])
 	rows.add_child(_label("最多四个席位，可安排真人与电脑。支持局域网和公网 UDP 映射。"))
+	_player_id = LineEdit.new()
+	_player_id.placeholder_text = "留空时使用游戏默认名称"
+	_player_id.tooltip_text = "1–24 位英文字母或数字。建房或加入前可修改。"
+	_player_id.max_length = PLAYER_ID_LIMIT
+	var settings := ConfigFile.new()
+	if settings.load(PLAYER_ID_SETTINGS) == OK:
+		var saved := str(settings.get_value("lan", "player_id", ""))
+		if _player_id_pattern.search(saved) != null:
+			_player_id.text = saved
+	_assist.call("_add_form_row", rows, "联机 ID", _player_id)
 	var entry := HBoxContainer.new()
 	rows.add_child(entry)
 	_address = LineEdit.new()
@@ -132,7 +143,7 @@ func setup(assist: Node, rows: VBoxContainer, maps: Array) -> void:
 	_start = _button(_host_controls, "开始局域网对局", start_round)
 	_refresh_layout(0)
 	if not _compatible:
-		_status.text = "局域网功能适配 v0.1.209 / v0.1.210。"
+		_status.text = "当前游戏构建未适配联机。"
 	refresh()
 
 
@@ -179,6 +190,7 @@ func refresh() -> void:
 	_join.disabled = _host.disabled
 	_port.editable = idle
 	_address.editable = idle
+	_player_id.editable = idle
 	_leave.visible = not idle and not _started
 	_leave.text = "取消连接" if resolving else "离开房间"
 	_host_controls.visible = _room != Room.GUEST and not _started
@@ -223,14 +235,17 @@ func refresh() -> void:
 
 func open_room(port: int) -> void:
 	var game := _menu_game()
-	if not _can_connect(game):
+	if not _can_connect(game) or not _valid_player_id():
 		return
 	_session = Net.session
 	_check_schema(game)
+	_apply_player_id()
 	var error := _session.host(port, false, false)
 	if error != OK:
+		_restore_player_id()
 		_status.text = "无法建立房间。UDP %d：%s" % [port, error_string(error)]
 		return
+	_save_player_id()
 	_session.host_versus = false
 	_attach(Room.HOST)
 	var address := _host_ipv4(IP.get_local_interfaces())
@@ -243,7 +258,7 @@ func open_room(port: int) -> void:
 
 func join_room(raw_address: String, port: int) -> void:
 	var game := _menu_game()
-	if not _can_connect(game):
+	if not _can_connect(game) or not _valid_player_id():
 		return
 	var endpoint := raw_address.strip_edges()
 	if port < 1 or port > 65535:
@@ -298,13 +313,40 @@ func _exit_tree() -> void:
 func _connect_to(game: Game, address: String, endpoint: String, port: int) -> void:
 	_session = Net.session
 	_check_schema(game)
+	_apply_player_id()
 	var error := _session.join(address, port)
 	if error != OK:
+		_restore_player_id()
 		_status.text = "无法连接房主：%s" % error_string(error)
 		return
+	_save_player_id()
 	_attach(Room.GUEST)
 	_join_deadline = Time.get_ticks_msec() + (15000 if Net.local_address(address) else 30000)
 	_status.text = "正在连接 %s:%d…" % [endpoint, port]
+
+
+func _valid_player_id() -> bool:
+	if _player_id.text.is_empty() or _player_id_pattern.search(_player_id.text) != null:
+		return true
+	_status.text = "联机 ID 仅限英文字母和数字，最多 %d 位。" % PLAYER_ID_LIMIT
+	return false
+
+
+func _apply_player_id() -> void:
+	_previous_name = _session.my_name
+	if not _player_id.text.is_empty():
+		_session.my_name = _player_id.text
+
+
+func _restore_player_id() -> void:
+	if is_instance_valid(_session):
+		_session.my_name = _previous_name
+
+
+func _save_player_id() -> void:
+	var settings := ConfigFile.new()
+	settings.set_value("lan", "player_id", _player_id.text)
+	settings.save(PLAYER_ID_SETTINGS)
 
 
 func start_round() -> void:
@@ -445,6 +487,7 @@ func _closed(reason: String) -> void:
 	if _session != null:
 		_session.closed.disconnect(_closed)
 		_session.peers_changed.disconnect(_peers_changed)
+		_restore_player_id()
 	_room = Room.NONE
 	_started = false
 	_join_deadline = 0
