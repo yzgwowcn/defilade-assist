@@ -2,12 +2,11 @@ extends Node
 
 const HOST_SEAT_KEY := "defilade_lan_host_seat"
 const UNIT_CAP_KEY := "defilade_lan_unit_cap"
+const AI_FORTIFICATION_SEAT := &"defilade_ai_fortification_seat"
 const MIN_UNIT_CAP := 120
 const MAX_UNIT_CAP := 1200
 const MIN_SPEED_STEPS := 2
 const MAX_SPEED_STEPS := 20
-const AI_INTERVAL_MS := 1800
-const MAX_AI_SQUADS := 4
 const SPEED_PACKET := 125
 const SPEED_READY := 0
 const SPEED_CHANGED := 1
@@ -16,11 +15,15 @@ var _session: Net
 var _owner := false
 var _native_offer: Callable
 var _host_seat := Vector2i(-1, -1)
-var _next_ai_tick := 0
+var _tactics_supply_id := 0
+var _tactics_plan_at: Dictionary = {}
+var _ai_payer: Dictionary = {}
 var _stock_roster: TeamRoster
 var _roster: LanRoster
 var _unit_cap := 0
 var _unit_cap_before := -1
+var _ally_supply_percent := 100
+var _ally_supply_net: SupplyNet
 var _speed_available := false
 var _speed_sent_ready := false
 var _speed_peers: Dictionary = {}
@@ -98,6 +101,8 @@ func detach() -> void:
 		MenCap.set_limit(_unit_cap_before)
 	_unit_cap_before = -1
 	_unit_cap = 0
+	_disconnect_ally_supply()
+	_ally_supply_percent = 100
 	_speed_available = false
 	_speed_sent_ready = false
 	_speed_peers.clear()
@@ -107,7 +112,9 @@ func detach() -> void:
 	_owner = false
 	_native_offer = Callable()
 	_host_seat = Vector2i(-1, -1)
-	_next_ai_tick = 0
+	_tactics_supply_id = 0
+	_tactics_plan_at.clear()
+	_ai_payer.clear()
 	_restore_roster()
 
 
@@ -138,6 +145,49 @@ func configure_unit_cap(limit: int) -> void:
 		_set_unit_cap(limit)
 
 
+func configure_ally_supply(percent: int) -> void:
+	if _owner:
+		_ally_supply_percent = clampi(percent, 50, 300)
+
+
+func _start_ally_supply(game: Game) -> void:
+	if _ally_supply_percent == 100 or _ally_supply_net == game.supply:
+		return
+	_disconnect_ally_supply()
+	_ally_supply_net = game.supply
+	for team in range(mini(game.cfg.teams, _session.side_forces.size())):
+		for force in range(int(_session.side_forces[team])):
+			if _is_allied_ai_seat(team, force):
+				_adjust_ally_supply(team, force, _ally_supply_net.balance(team, force))
+	_ally_supply_net.delivered.connect(_on_ally_supply_delivery)
+
+
+func _disconnect_ally_supply() -> void:
+	if is_instance_valid(_ally_supply_net) and _ally_supply_net.delivered.is_connected(_on_ally_supply_delivery):
+		_ally_supply_net.delivered.disconnect(_on_ally_supply_delivery)
+	_ally_supply_net = null
+
+
+func _is_allied_ai_seat(team: int, force: int) -> bool:
+	return (team >= 0 and team < _session.human_sides.size() and _session.human_sides[team]
+		and team < _session.side_forces.size() and team < _session.ai_forces.size()
+		and force >= 0 and force < int(_session.side_forces[team])
+		and (int(_session.ai_forces[team]) & (1 << force)) != 0)
+
+
+func _on_ally_supply_delivery(base: Fob, amount: float) -> void:
+	if _speed_live and is_instance_valid(base) and _is_allied_ai_seat(base.team, base.force):
+		_adjust_ally_supply(base.team, base.force, amount)
+
+
+func _adjust_ally_supply(team: int, force: int, amount: float) -> void:
+	var difference := amount * (_ally_supply_percent - 100) / 100.0
+	if difference > 0.0:
+		_ally_supply_net.credit(team, difference, force)
+	elif difference < 0.0:
+		_ally_supply_net.spend(team, -difference, force)
+
+
 func _set_unit_cap(limit: int) -> void:
 	if limit < MIN_UNIT_CAP or limit > MAX_UNIT_CAP:
 		return
@@ -162,8 +212,10 @@ func refresh(game: Game) -> void:
 		_restore_roster()
 		return
 	_install_roster(game)
-	if _owner and not game.match_over and not get_tree().paused:
-		_tick_allies(game)
+	if _owner and _speed_live:
+		_start_ally_supply(game)
+		if not get_tree().paused:
+			_tick_allies(game)
 
 
 func can_set_speed() -> bool:
@@ -254,116 +306,149 @@ func _restore_roster() -> void:
 
 
 func _tick_allies(game: Game) -> void:
-	var now := Time.get_ticks_msec()
-	if now < _next_ai_tick or not is_instance_valid(game.rts_commander):
+	if not is_instance_valid(game.rts_commander) or not is_instance_valid(game.command) or not game.supply:
 		return
-	_next_ai_tick = now + AI_INTERVAL_MS
+	if game.supply.get_instance_id() != _tactics_supply_id:
+		_tactics_supply_id = game.supply.get_instance_id()
+		_tactics_plan_at.clear()
+		_ai_payer.clear()
 	for team in range(mini(game.cfg.teams, _session.ai_forces.size())):
-		if not game.human_team(team) or ThreeSides.is_out(team):
-			continue
 		var mask := int(_session.ai_forces[team])
+		if mask == 0 or not game.human_team(team) or ThreeSides.is_out(team) or not game.supply.split(team):
+			continue
+		if game.sim_time < float(_tactics_plan_at.get(team, 0.0)):
+			continue
+		var commander := game.rts_commander
+		_tactics_plan_at[team] = game.sim_time + maxf(commander.general(team).replan, 0.5)
+		var seats: Array[int] = []
 		for force in range(int(_session.side_forces[team])):
 			if mask & (1 << force):
-				_play_seat(game, team, force)
-
-
-func _play_seat(game: Game, team: int, force: int) -> void:
-	var squad_count := _direct_squads(game, team, force)
-	var base: Fob
-	for fob: Fob in game.supply.fobs:
-		if is_instance_valid(fob) and fob.team == team and fob.force == force and fob.built and fob.hp > 0.0:
-			base = fob
-			break
-	if base == null:
-		return
-	var previous := SupplyNet.ordering_force
-	SupplyNet.ordering_force = force
-	_develop_base(game, team, force, base, squad_count)
-	SupplyNet.ordering_force = previous
-
-
-func _develop_base(game: Game, team: int, force: int, base: Fob, squad_count: int) -> void:
-	var supply := game.supply
-	var barracks: Facility
-	var has_factory := false
-	for facility: Facility in supply.facilities:
-		if not is_instance_valid(facility) or facility.team != team or facility.force != force or facility.hp <= 0.0:
+				seats.append(force)
+		if seats.is_empty():
 			continue
-		if facility.kind == Facility.Kind.BARRACKS:
-			barracks = facility
-		elif facility.kind == Facility.Kind.FACTORY:
-			has_factory = true
+		var turn := int(_ai_payer.get(team, 0)) % seats.size()
+		_ai_payer[team] = turn + 1
+		_run_mixed_commander(game, team, mask, seats[turn])
+
+
+func _run_mixed_commander(game: Game, team: int, mask: int, payer: int) -> void:
+	var net := game.supply
 	var commander := game.rts_commander
-	if barracks == null:
-		_build_shed(commander, supply, team, base, Facility.Kind.BARRACKS)
-		return
-	if not barracks.built or not barracks.supplied() or barracks.queued() > 0:
-		return
-	if not has_factory and supply.balance(team, force) >= Facility.cost(Facility.Kind.FACTORY) + 100.0:
-		if _build_shed(commander, supply, team, base, Facility.Kind.FACTORY):
-			return
-	if squad_count < MAX_AI_SQUADS:
-		var unit := SquadCards.unit_of(SquadCards.index_of_tool(CommandLayer.Tool.SQ_RIFLES))
-		var cost: float = commander.call("_unit_cost", Facility.Kind.BARRACKS, unit, team)
-		if cost > 0.0 and supply.balance(team, force) >= cost:
-			supply.train(team, Facility.Kind.BARRACKS, unit, cost, false, barracks)
+	var squads := _scope_roster(game.squads, func(squad):
+		return squad.team != team or _is_ai_squad(squad, team, mask))
+	var soldiers := _scope_roster(game.soldiers, func(soldier):
+		if soldier.team != team:
+			return true
+		if not _belongs_to_ai(soldier, team, mask):
+			return false
+		var squad = soldier.brain.squad if is_instance_valid(soldier.brain) else null
+		return not is_instance_valid(squad) or game.squads.has(squad))
+	var vehicles := _scope_roster(game.vehicles, _belongs_to_ai.bind(team, mask))
+	var bases := _scope_roster(net.fobs, _belongs_to_ai.bind(team, mask))
+	var posts := _scope_roster(net.posts, _belongs_to_ai.bind(team, mask))
+	var facilities := _scope_roster(net.facilities, _belongs_to_ai.bind(team, mask))
+	var fortifications := [game.nests, game.towers, game.bunkers]
+	var held_fortifications: Array[Array] = []
+	for roster: Array in fortifications:
+		held_fortifications.append(_scope_roster(roster, func(fort):
+			var seat := int(fort.get_meta(AI_FORTIFICATION_SEAT, -1))
+			return fort.team != team or (seat >= 0 and bool(mask & (1 << seat)))))
 
-
-func _build_shed(commander: RtsCommander, supply: SupplyNet, team: int, base: Fob, kind: int) -> bool:
-	if supply.balance(team) < Facility.cost(kind):
-		return false
-	var position: Vector3 = commander.call("_ring_site", team, kind, [base])
-	return position.is_finite() and supply.build_facility(position, team, kind) != null
-
-
-func _direct_squads(game: Game, team: int, force: int) -> int:
-	var count := 0
 	for squad: Squad in game.squads:
-		if not is_instance_valid(squad) or squad.team != team:
-			continue
-		var men := squad.alive()
-		if men.is_empty():
-			continue
-		var owns_all := true
-		for brain in men:
-			if not is_instance_valid(brain.body) or brain.body.force != force:
-				owns_all = false
-				break
-		if not owns_all:
-			continue
-		count += 1
-		squad.player = false
-		var target := _objective(game, team, squad.centre())
-		if not target.is_finite():
-			continue
-		if squad.cmd == Squad.Cmd.CAPTURE and squad.cmd_at.distance_squared_to(target) < 1.0:
-			continue
-		squad.cmd = Squad.Cmd.CAPTURE
-		squad.cmd_at = target
-		squad.objective = target
-		for brain in men:
-			brain.clear_order()
-	return count
+		if squad.team == team:
+			squad.player = false
+	for hull: Vehicle in game.vehicles:
+		if hull.team == team:
+			hull.player = false
+
+	var previous_force := SupplyNet.ordering_force
+	var tunnel_planner := commander.tunnel
+	var tunnels := game.tunnels
+	# Underground quarters have team ownership in this build.
+	commander.tunnel = null
+	game.tunnels = null
+	GeneralRoster.enter(team)
+	SupplyNet.ordering_force = payer
+	for step in range(RtsCommander.Step.PIC_UNITS, RtsCommander.Step.BOARD):
+		commander.call("_run_step", team, step)
+
+	# The board must see both AI seats in one army. Native per-seat debit defaults
+	# to the command seat when no ordering force is set.
+	var control := game.command
+	var control_team := control.team
+	var control_force := control.force
+	var control_spectating := control.spectating
+	control.team = team
+	control.force = payer
+	control.spectating = false
+	SupplyNet.ordering_force = -1
+	var general := commander.effective(team)
+	# Formations can retain references across passes, even when a member's seat changes.
+	var army: RtsForce = commander.war.get("force")
+	for group: Dictionary in army.get("_groups").get(team, []):
+		group.secs = (group.secs as Array).filter(func(squad): return game.squads.has(squad))
+		group.hulls = (group.hulls as Array).filter(func(hull): return game.vehicles.has(hull))
+		if not game.vehicles.has(group.get("hind")):
+			group["hind"] = null
+	commander.call("_deal", team, general)
+	var attacks: Array = commander.get("_attacks").get(team, [])
+	var units: Array = commander.call("_my_squads", team)
+	var focus: Vector3 = attacks[0].at if not attacks.is_empty() else commander.call("_fallback_focus", team)
+	commander.armour.plan(team, general, focus, units)
+	commander.fires.plan(team, general, attacks)
+	if commander.air != null:
+		commander.air.plan(team, general, attacks, units)
+	commander.call("_place_ammo_trucks", team)
+	control.spectating = control_spectating
+	control.force = control_force
+	control.team = control_team
+	GeneralRoster.leave()
+	SupplyNet.ordering_force = previous_force
+	game.tunnels = tunnels
+	commander.tunnel = tunnel_planner
+
+	_restore_scoped_roster(game.squads, squads)
+	_restore_scoped_roster(game.soldiers, soldiers)
+	_restore_scoped_roster(game.vehicles, vehicles)
+	_restore_scoped_roster(net.fobs, bases)
+	_restore_scoped_roster(net.posts, posts)
+	_restore_scoped_roster(net.facilities, facilities)
+	for index in fortifications.size():
+		var roster: Array = fortifications[index]
+		for fort in roster:
+			if is_instance_valid(fort) and fort.team == team and not fort.has_meta(AI_FORTIFICATION_SEAT):
+				fort.set_meta(AI_FORTIFICATION_SEAT, payer)
+		_restore_scoped_roster(roster, held_fortifications[index])
 
 
-func _objective(game: Game, team: int, from: Vector3) -> Vector3:
-	var target := Vector3.INF
-	var nearest := INF
-	if game.supply.points != null:
-		for point in game.supply.points.points:
-			if point.holder == team:
-				continue
-			var distance := from.distance_squared_to(point.at)
-			if distance < nearest:
-				nearest = distance
-				target = point.at
-	if target.is_finite():
-		return target
-	for fob: Fob in game.supply.fobs:
-		if not is_instance_valid(fob) or fob.team == team or not fob.built or fob.hp <= 0.0:
-			continue
-		var distance := from.distance_squared_to(fob.global_position)
-		if distance < nearest:
-			nearest = distance
-			target = fob.global_position
-	return target
+func _belongs_to_ai(unit, team: int, mask: int) -> bool:
+	return unit.team != team or (unit.force >= 0 and bool(mask & (1 << unit.force)))
+
+
+func _scope_roster(roster: Array, may_use: Callable) -> Array:
+	var held: Array = []
+	for index in range(roster.size() - 1, -1, -1):
+		var unit = roster[index]
+		if not is_instance_valid(unit) or not may_use.call(unit):
+			held.append([index, unit])
+			roster.remove_at(index)
+	return held
+
+
+func _restore_scoped_roster(roster: Array, held: Array) -> void:
+	for index in range(held.size() - 1, -1, -1):
+		var entry: Array = held[index]
+		if is_instance_valid(entry[1]):
+			roster.insert(mini(int(entry[0]), roster.size()), entry[1])
+
+
+func _is_ai_squad(squad: Squad, team: int, mask: int) -> bool:
+	if squad.team != team:
+		return false
+	var members: Array = squad.alive()
+	if members.is_empty():
+		return false
+	for brain in members:
+		if not is_instance_valid(brain.body) or not _belongs_to_ai(brain.body, team, mask):
+			return false
+	return true

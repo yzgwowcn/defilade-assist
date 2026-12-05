@@ -1,6 +1,6 @@
 # Defilade Assist
 
-这是 Windows 版 Steam Defilade Demo 的非官方补丁，提供简体中文、自定义地图、单人修改器、局域网联机和混战。V3.4 适配仍显示 v0.1.212 的 Steam 构建 27136715。下载安装包请访问 [GitHub Releases](https://github.com/yzgwowcn/defilade-assist/releases)。
+这是 Windows 版 Steam Defilade Demo 的非官方补丁，提供简体中文、自定义地图、单人修改器、局域网联机和混战。V3.5 适配 Defilade Demo v0.1.212，Steam 构建号为 27136715。下载安装包请访问 [GitHub Releases](https://github.com/yzgwowcn/defilade-assist/releases)。
 
 Mod by 沙沙沙沙糖桔，Made with GPT
 
@@ -19,6 +19,10 @@ Mod by 沙沙沙沙糖桔，Made with GPT
 房主可以设置每队 50–3000 张起始票，默认 150。组队和混战共用可用的遭遇战预置地图。每队步兵上限可输入 120–1200；单人和联机倍速滑块范围为 0.5×–5×，联机滑块由房主操作。
 
 「扩展组队」须在建房前选定，最多两队各四席。房主席位表会标出各玩家席位对应的 ID。各端请使用同一版补丁。常规组队和混战最多四席。
+
+单人「自定义遭遇战」和「自定义地图」可以开启 1–300 秒准备时间。倒计时内敌方 AI 暂停行动，玩家仍可建造和调兵。
+
+房主可将友军 AI 的开局补给和补给车收入设为 50%–300%。混编阵营由原版 AI 统一安排电脑席位的抢点、扩张、生产和进攻。真人席位保留对本席单位、设施和补给的控制。
 
 ## 公网 UDP 转发
 

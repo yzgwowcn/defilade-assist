@@ -46,6 +46,8 @@ var _map: OptionButton
 var _maps: Array
 var _tickets: SpinBox
 var _unit_cap: SpinBox
+var _ally_supply: OptionButton
+var _ally_supply_row: HBoxContainer
 var _speed_row: HBoxContainer
 var _speed_slider: HSlider
 var _speed_readout: Label
@@ -141,6 +143,12 @@ func setup(assist: Node, rows: VBoxContainer, maps: Array) -> void:
 	_unit_cap.suffix = "人"
 	_unit_cap.tooltip_text = "可输入 120–1200。按每队场上及排队中的步兵合计。"
 	_assist.call("_add_form_row", _host_controls, "步兵上限", _unit_cap)
+	_ally_supply = OptionButton.new()
+	for percent in [50, 75, 100, 125, 150, 175, 200, 250, 300]:
+		_ally_supply.add_item("%d%%" % percent, percent)
+	_ally_supply.select(2)
+	_ally_supply.tooltip_text = "调整有真人队友的电脑席位的开局补给和补给车收入。对真人席位和全电脑阵营无效。"
+	_ally_supply_row = _assist.call("_add_form_row", _host_controls, "友军 AI 补给", _ally_supply)
 
 	for index in range(8):
 		var seat := HBoxContainer.new()
@@ -252,6 +260,7 @@ func refresh() -> void:
 
 	if _host_controls.visible:
 		_refresh_seat_players(_ready_peers())
+		_ally_supply_row.visible = _has_mixed_team()
 	if _room == Room.HOST and not _started:
 		var peers := _ready_peers()
 		var names := PackedStringArray()
@@ -431,8 +440,10 @@ func start_round() -> void:
 		_status.text = problem
 		return
 	var cfg := _configure_round(game, peers)
+	var ally_supply := _ally_supply.get_selected_id() if _has_mixed_team() else 100
 	if _battle != null:
 		_battle.call("configure_unit_cap", int(_unit_cap.value))
+		_battle.call("configure_ally_supply", ally_supply)
 	_started = true
 	_building = true
 	_refuse_new_players(true)
@@ -440,7 +451,7 @@ func start_round() -> void:
 	_assist.call("_hide_for_lan_match")
 	print("[Defilade LAN] starting seats: teams=", cfg.teams,
 		" factions=", cfg.factions, " human=", _session.human_sides,
-		" forces=", _session.side_forces, " computer=", _session.ai_forces)
+		" forces=", _session.side_forces, " computer=", _session.ai_forces, " ally_supply=", ally_supply, "%")
 	await game.net_build_match(cfg)
 	_building = false
 
@@ -717,6 +728,19 @@ func _refresh_layout(index: int) -> void:
 
 func _seat_order() -> Array:
 	return EXPANDED_ORDER if _layout.selected == EXPANDED_LAYOUT else STANDARD_ORDER
+
+
+func _has_mixed_team() -> bool:
+	if _layout.selected == FFA_LAYOUT:
+		return false
+	var human_teams := 0
+	var ai_teams := 0
+	for slot: int in _seat_order():
+		var team_bit := 1 << _group_team(slot)
+		match _seat_role[slot].get_selected_id():
+			Seat.HOST, Seat.PLAYER: human_teams |= team_bit
+			Seat.COMPUTER: ai_teams |= team_bit
+	return (human_teams & ai_teams) != 0
 
 
 func _guest_capacity() -> int:

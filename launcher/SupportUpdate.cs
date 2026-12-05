@@ -10,7 +10,7 @@ using System.Web.Script.Serialization;
 
 internal sealed class SupportUpdate
 {
-    internal static readonly Version BundledVersion = new Version(3, 4, 1);
+    internal static readonly Version BundledVersion = new Version(3, 5);
     private const string Repository = "yzgwowcn/defilade-assist";
     private const string ReleasePath = "/" + Repository + "/releases";
     private const string ReleaseSite = "https://github.com" + ReleasePath;

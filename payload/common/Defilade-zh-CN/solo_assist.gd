@@ -175,6 +175,16 @@ var _next_refresh_msec := 0
 var _paused_by_assist := false
 var _speed_changed := false
 var _speed_before_assist := 1.0
+var _skirmish_prep: SpinBox
+var _generator_prep: SpinBox
+var _prep_clock: Label
+var _prep_game: Game
+var _prep_previous_config := 0
+var _prep_live := false
+var _prep_remaining := 0.0
+var _prep_last_msec := 0
+var _prep_modes: Dictionary = {}
+var _prep_brains: Dictionary = {}
 
 
 func _ready() -> void:
@@ -187,6 +197,19 @@ func _ready() -> void:
 			_skirmish_maps = catalog
 	_entry_settings.load(ENTRY_SETTINGS)
 	_build_panel()
+	_prep_clock = Label.new()
+	_prep_clock.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_prep_clock.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_prep_clock.add_theme_font_size_override("font_size", 19)
+	_prep_clock.add_theme_constant_override("outline_size", 6)
+	add_child(_prep_clock)
+	_prep_clock.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_prep_clock.offset_left = -144
+	_prep_clock.offset_right = 144
+	_prep_clock.offset_top = 16
+	_prep_clock.hide()
+	process_physics_priority = -10
+	set_physics_process(false)
 	_panel.hide()
 	_open_button.hide()
 	get_viewport().size_changed.connect(_fit_panel_to_viewport)
@@ -195,6 +218,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_end_preparation()
 	if not _gen_match_selection.is_empty():
 		Engine.remove_meta(GEN_SELECTOR)
 	_release_pause()
@@ -257,6 +281,90 @@ func _process(_delta: float) -> void:
 	elif now >= _next_refresh_msec:
 		_next_refresh_msec = now + 250
 		_refresh()
+
+
+func _arm_preparation(game: Game, seconds: SpinBox, spectate: bool) -> void:
+	_end_preparation()
+	if spectate or not seconds.get_parent().visible:
+		return
+	seconds.apply()
+	_prep_game = game
+	_prep_previous_config = game.cfg.get_instance_id()
+	_prep_remaining = clampf(seconds.value, 1.0, 300.0)
+	set_physics_process(true)
+
+
+func _physics_process(_delta: float) -> void:
+	var game := _prep_game
+	if not is_instance_valid(game) or _local_game() != game or is_instance_valid(game.tester_menu):
+		_end_preparation()
+		return
+	if game.cfg == null or game.cfg.get_instance_id() == _prep_previous_config:
+		return
+	if game.match_over or game.cfg.spectator or game.cfg.backdrop or game.cfg.mode != MatchConfig.Mode.RTS:
+		_end_preparation()
+		return
+	_hold_enemy_ai(game)
+	var now := Time.get_ticks_msec()
+	var elapsed := (now - _prep_last_msec) * 0.001
+	_prep_last_msec = now
+	if LoadSlices.active or not is_instance_valid(game.pause_menu) or get_tree().paused:
+		return
+	if not _prep_live:
+		_prep_live = true
+		_prep_clock.show()
+	else:
+		_prep_remaining -= elapsed
+		if _prep_remaining <= 0.0:
+			_end_preparation()
+			return
+	var seconds := ceili(_prep_remaining)
+	var caption := "准备时间  %02d:%02d" % [int(seconds / 60.0), seconds % 60]
+	if _prep_clock.text != caption:
+		_prep_clock.text = caption
+
+
+func _hold_enemy_ai(game: Game) -> void:
+	_hold_preparation_node(game.rts_commander)
+	for squad: Squad in game.squads:
+		if is_instance_valid(squad) and squad.team != game.player_team:
+			_hold_preparation_node(squad)
+	for vehicle: Vehicle in game.vehicles:
+		if is_instance_valid(vehicle) and not vehicle.dead and vehicle.team != game.player_team:
+			_hold_preparation_node(vehicle)
+	for soldier: Soldier in game.soldiers:
+		if not is_instance_valid(soldier) or soldier.dead or soldier.team == game.player_team:
+			continue
+		var brain := soldier.brain
+		if is_instance_valid(brain) and not _prep_brains.has(brain):
+			_prep_brains[brain] = brain.suspended
+			brain.suspended = true
+		_hold_preparation_node(soldier.mortar_team)
+		_hold_preparation_node(soldier.drone_op)
+
+
+func _hold_preparation_node(node: Node) -> void:
+	if is_instance_valid(node) and not _prep_modes.has(node):
+		_prep_modes[node] = node.process_mode
+		node.process_mode = Node.PROCESS_MODE_DISABLED
+
+
+func _end_preparation() -> void:
+	set_physics_process(false)
+	for brain in _prep_brains:
+		if is_instance_valid(brain):
+			brain.suspended = _prep_brains[brain]
+	for node in _prep_modes:
+		if is_instance_valid(node):
+			node.process_mode = _prep_modes[node]
+	_prep_brains.clear()
+	_prep_modes.clear()
+	_prep_game = null
+	_prep_live = false
+	_prep_remaining = 0.0
+	_prep_last_msec = 0
+	if is_instance_valid(_prep_clock):
+		_prep_clock.hide()
 
 
 func _toggle_panel() -> void:
@@ -1184,6 +1292,7 @@ func _start_custom_skirmish() -> void:
 	# This entry applies only to the native launch call. The game reads the Demo
 	# gate before yielding to construct the map and run the normal battle setup.
 	var demo_front: bool = front.get("on")
+	_arm_preparation(game, _skirmish_prep, spectate)
 	front.set("on", false)
 	game.call("_on_tester_play", int(map["id"]))
 	front.set("on", demo_front)
@@ -1453,6 +1562,7 @@ func _launch_prepared_map() -> void:
 	# Same demo gate workaround as the preset-map entry: the flag is restored
 	# right after the native launch call returns.
 	var demo_front: bool = front.get("on")
+	_arm_preparation(game, _generator_prep, spectate)
 	front.set("on", false)
 	game.call("_on_tester_play", GENERATOR_MAP_ID)
 	front.set("on", demo_front)
@@ -1753,6 +1863,23 @@ func _add_form_row(rows: VBoxContainer, caption: String, input: Control) -> HBox
 	return row
 
 
+func _add_preparation_option(rows: VBoxContainer) -> SpinBox:
+	var enabled := CheckButton.new()
+	enabled.text = "准备时间"
+	enabled.tooltip_text = "仅参战时生效。倒计时结束前敌方 AI 暂停行动，你可正常建造和调兵。"
+	rows.add_child(enabled)
+	var duration := SpinBox.new()
+	duration.min_value = 1
+	duration.max_value = 300
+	duration.step = 1
+	duration.value = 60
+	duration.suffix = "秒"
+	var row := _add_form_row(rows, "准备时长", duration)
+	row.hide()
+	enabled.toggled.connect(func(active: bool) -> void: row.visible = active)
+	return duration
+
+
 func _add_assault_option(rows: VBoxContainer) -> void:
 	var option := OptionButton.new()
 	for entry: Array in ASSAULT_PLAYS:
@@ -1937,6 +2064,7 @@ func _build_skirmish_tab(rows: VBoxContainer) -> void:
 
 	_add_section(rows, "对局规则")
 	_add_tickets_row(rows, false)
+	_skirmish_prep = _add_preparation_option(rows)
 	_ai_options = OptionButton.new()
 	for entry: Array in AI_GENERALS:
 		_ai_options.add_item(str(entry[0]))
@@ -2049,6 +2177,7 @@ func _build_generator_tab(rows: VBoxContainer) -> void:
 		_refresh_gen_preview())
 
 	_add_tickets_row(rows, true)
+	_generator_prep = _add_preparation_option(rows)
 	_gen_ai = OptionButton.new()
 	for entry: Array in AI_GENERALS:
 		_gen_ai.add_item(str(entry[0]))
